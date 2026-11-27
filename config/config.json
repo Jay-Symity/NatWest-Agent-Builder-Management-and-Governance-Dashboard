@@ -1,0 +1,16 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/spfx-build/config.2.0.schema.json",
+  "version": "2.0",
+  "bundles": {
+    "nw-agent-builder-dashboard-web-part": {
+      "components": [
+        {
+          "entrypoint": "./lib/webparts/nwAgentBuilder/NwAgentBuilderWebPart.js",
+          "manifest": "./src/webparts/nwAgentBuilder/NwAgentBuilderWebPart.manifest.json"
+        }
+      ]
+    }
+  },
+  "externals": {},
+  "localizedResources": {}
+}

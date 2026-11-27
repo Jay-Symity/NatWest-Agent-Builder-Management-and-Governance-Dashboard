@@ -1,0 +1,36 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/spfx-build/package-solution.schema.json",
+  "solution": {
+    "name": "nw-agent-builder-dashboard-client-side-solution",
+    "id": "09bd878e-4862-4b93-8b35-b6a55579e2d5",
+    "version": "1.1.27.0",
+    "includeClientSideAssets": true,
+    "skipFeatureDeployment": false,
+    "isDomainIsolated": false,
+    "developer": {
+      "name": "Symity",
+      "websiteUrl": "",
+      "privacyUrl": "",
+      "termsOfUseUrl": "",
+      "mpnId": "Undefined-1.21.1"
+    },
+    "metadata": {
+      "shortDescription": { "default": "NatWest Agent Builder Dashboard" },
+      "longDescription": { "default": "Agent Builder (declarative agent) adoption and governance dashboard with sync to SharePoint lists." },
+      "screenshotPaths": [],
+      "videoUrl": "",
+      "categories": []
+    },
+    "features": [
+      {
+        "title": "NatWest Agent Builder Dashboard",
+        "description": "Agent Builder (declarative agent) adoption and governance dashboard.",
+        "id": "1e54ce28-6c53-4931-aff3-f01c82533a8a",
+        "version": "1.1.27.0"
+      }
+    ]
+  },
+  "paths": {
+    "zippedPackage": "solution/nw-agent-builder-dashboard.sppkg"
+  }
+}

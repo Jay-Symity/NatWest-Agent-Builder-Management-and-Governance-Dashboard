@@ -1,0 +1,438 @@
+<script>
+/* ==========================================================================
+   NatWest Agent Builder Dashboard - SharePoint bridge
+   --------------------------------------------------------------------------
+   Injected by the SPFx web part just before </body> of the unchanged report
+   generator HTML. It runs inside the sandboxed iframe and:
+     1. loads the newest CSV exports supplied by the web part (no upload screen),
+     2. re-runs the report on refresh without duplicating event handlers,
+     3. replaces inline onclick/onchange handlers with delegated handlers so the
+        report works under SharePoint's Content Security Policy,
+     4. prepares the register, action and snapshot payload used by
+        "Sync to SharePoint lists".
+   The report's own calculations (governance checks, themes, connectors,
+   franchise mapping) are reused as-is, so SharePoint always matches the
+   dashboard on screen.
+   ========================================================================== */
+(function () {
+  'use strict';
+  var CHANNEL = 'nw-agent-builder';
+  var booted = false;
+  var currentSources = { agents: '', users: '', franchise: '' };
+  var currentSourceDates = { agents: '', users: '', franchise: '' };
+  var platformNote = '';
+
+  /* ---------- 1. CSP-safe replacement for inline event handlers ---------- */
+  function resolvePath(path) {
+    var parts = path.split('.');
+    if (parts[0] === 'window') { parts.shift(); }
+    var owner = window, target = window;
+    for (var i = 0; i < parts.length; i++) {
+      owner = target;
+      target = target ? target[parts[i]] : undefined;
+    }
+    return { owner: owner, fn: target };
+  }
+  function parseArgument(raw, element) {
+    var text = raw.trim();
+    if (!text) { return { ok: true, values: [] }; }
+    if (text === 'this.value') { return { ok: true, values: [element.value] }; }
+    if (/^'[\s\S]*'$/.test(text) || /^"[\s\S]*"$/.test(text)) {
+      return { ok: true, values: [text.slice(1, -1).replace(/\\(['"\\])/g, '$1')] };
+    }
+    if (/^-?\d+(\.\d+)?$/.test(text)) { return { ok: true, values: [Number(text)] }; }
+    return { ok: false, values: [] };
+  }
+  function invokeHandler(element, code) {
+    var match = /^\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(([\s\S]*)\)\s*;?\s*$/.exec(code || '');
+    if (!match) { console.warn('NW bridge: unsupported handler', code); return; }
+    var target = resolvePath(match[1]);
+    var args = parseArgument(match[2], element);
+    if (typeof target.fn !== 'function' || !args.ok) { console.warn('NW bridge: handler not found', code); return; }
+    target.fn.apply(target.owner === window ? window : target.owner, args.values);
+  }
+  document.addEventListener('click', function (event) {
+    var element = event.target && event.target.closest ? event.target.closest('[data-nw-onclick]') : null;
+    if (element) { invokeHandler(element, element.getAttribute('data-nw-onclick')); }
+  });
+  document.addEventListener('change', function (event) {
+    var element = event.target && event.target.closest ? event.target.closest('[data-nw-onchange]') : null;
+    if (element) { invokeHandler(element, element.getAttribute('data-nw-onchange')); }
+  });
+
+  /* ---------- helpers ---------- */
+  function post(message) {
+    message.channel = CHANNEL;
+    window.parent.postMessage(message, '*');
+  }
+  function iso(date) { return date && !isNaN(date) ? date.toISOString() : null; }
+  function setText(id, text) { var el = document.getElementById(id); if (el) { el.textContent = text; } }
+  function updateReportMetadata(generatedAt) {
+    var generatedDate = new Date(generatedAt || Date.now());
+    var dateText = generatedDate.toLocaleString('en-GB', {
+      day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
+    });
+    var generatedOnText = 'Generated on ' + dateText;
+    setText('headerGeneratedOn', generatedOnText);
+    setText('footerTimestamp', 'Agent Builder Interim Report · NatWest · ' + generatedOnText);
+    var sourceNames = [currentSources.agents, currentSources.users, currentSources.franchise].filter(Boolean).join(' · ');
+    var sourceDates = [currentSourceDates.agents, currentSourceDates.users, currentSourceDates.franchise]
+      .filter(Boolean).map(function (value) { return Date.parse(value); }).filter(function (value) { return !isNaN(value); });
+    var latestSourceDate = sourceDates.length ? new Date(Math.max.apply(null, sourceDates)).toLocaleString('en-GB', {
+      day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
+    }) : '';
+    setText('pageMeta', 'Saved / uploaded dataset report · Report generated ' + dateText +
+      (latestSourceDate ? ' · Latest source file updated ' + latestSourceDate : '') +
+      (sourceNames ? ' · ' + sourceNames : ''));
+  }
+  function showLoading(text) {
+    var box = document.getElementById('nwSpLoading');
+    if (box) { box.style.display = text ? 'block' : 'none'; box.textContent = text || ''; }
+  }
+
+  function filterAgentBuilderRows(rows, onlyAgentBuilder) {
+    platformNote = '';
+    if (!rows.length) { return rows; }
+    var platformKey = Object.keys(rows[0]).filter(function (h) {
+      return /^platform$/i.test(String(h).replace(/^\uFEFF/, '').trim());
+    })[0];
+    if (!platformKey) {
+      platformNote = 'The agent export has no Platform column, so every row is treated as an Agent Builder agent.';
+      return rows;
+    }
+    var kept = rows.filter(function (r) { return /agent\s*builder/i.test(String(r[platformKey] || '')); });
+    var removed = rows.length - kept.length;
+    if (!onlyAgentBuilder) {
+      if (removed) { platformNote = removed + ' rows are from other platforms and are included because the Agent Builder filter is off.'; }
+      return rows;
+    }
+    if (removed) {
+      platformNote = 'Kept ' + kept.length + ' Agent Builder agents; ' + removed + ' rows from other platforms were excluded.';
+    }
+    return kept;
+  }
+
+  function repopulateFilterOptions() {
+    ['fThemeFilter', 'fConnectorFilter', 'fPublisherFilter', 'fPublisherTypeFilter', 'fStatusFilter'].forEach(function (id) {
+      var select = document.getElementById(id);
+      if (!select) { return; }
+      while (select.options.length > 1) { select.remove(1); }
+      select.value = 'all';
+    });
+    var themes = Array.from(new Set(ALL_AGENTS.map(function (a) { return a.theme; }))).sort();
+    var themeSelect = document.getElementById('fThemeFilter');
+    themes.forEach(function (t) { var o = document.createElement('option'); o.value = t; o.textContent = t; themeSelect.appendChild(o); });
+    var tags = new Set();
+    ALL_AGENTS.forEach(function (a) { getAllConnectorTags(a).forEach(function (t) { tags.add(t); }); });
+    var connectorSelect = document.getElementById('fConnectorFilter');
+    Array.from(tags).sort().forEach(function (c) { var o = document.createElement('option'); o.value = c; o.textContent = c; connectorSelect.appendChild(o); });
+    var publishers = Array.from(new Set(ALL_AGENTS.map(function (a) { return String(a.publisher || '').trim(); }).filter(Boolean))).sort();
+    var publisherSelect = document.getElementById('fPublisherFilter');
+    publishers.forEach(function (publisher) { var o = document.createElement('option'); o.value = publisher; o.textContent = publisher; publisherSelect.appendChild(o); });
+    var publisherTypes = Array.from(new Set(ALL_AGENTS.map(function (a) { return String(a.publisherType || '').trim(); }).filter(Boolean))).sort();
+    var publisherTypeSelect = document.getElementById('fPublisherTypeFilter');
+    publisherTypes.forEach(function (publisherType) { var o = document.createElement('option'); o.value = publisherType; o.textContent = publisherType; publisherTypeSelect.appendChild(o); });
+    var statusSelect = document.getElementById('fStatusFilter');
+    if (statusSelect) {
+      ['Available', 'Blocked', 'Not available', 'Draft', 'Not activated'].forEach(function (status) {
+        var o = document.createElement('option');
+        o.value = status;
+        o.textContent = status;
+        statusSelect.appendChild(o);
+      });
+    }
+  }
+
+  /* ---------- 2. Load data supplied by SharePoint ---------- */
+  function loadSources(sources, onlyAgentBuilder, generatedAt) {
+    var byKind = {};
+    sources.forEach(function (s) { if (s && s.text) { byKind[s.kind] = s; } });
+    if (!byKind.agents) { throw new Error('No agent export was supplied.'); }
+
+    var rows = csvTextToObjects(byKind.agents.text, true);
+    if (!rows.length) { throw new Error('The agent export "' + byKind.agents.name + '" has no data rows.'); }
+    rows = filterAgentBuilderRows(rows, onlyAgentBuilder !== false);
+    if (!rows.length) { throw new Error('The agent export has no Agent Builder agents. ' + platformNote); }
+
+    var usersMap = null, franchiseMap = null;
+    if (byKind.users) { usersMap = buildActiveUsersMap(csvTextToObjects(byKind.users.text, true)); }
+    if (byKind.franchise) { franchiseMap = buildFranchiseMap(csvTextToObjects(byKind.franchise.text, true)); }
+
+    currentSources = {
+      agents: byKind.agents.name || '',
+      users: byKind.users ? byKind.users.name : '',
+      franchise: byKind.franchise ? byKind.franchise.name : ''
+    };
+    currentSourceDates = {
+      agents: byKind.agents.modifiedAt || '',
+      users: byKind.users ? byKind.users.modifiedAt : '',
+      franchise: byKind.franchise ? byKind.franchise.modifiedAt : ''
+    };
+
+    if (!booted) {
+      bootstrapReport(rows, usersMap, !!usersMap, franchiseMap, !!franchiseMap);
+      booted = true;
+    } else {
+      /* Re-run the report with new data without re-wiring the original listeners. */
+      ALL_AGENTS = buildAgentObjects(rows, usersMap, franchiseMap);
+      ACTIVE_USERS_DATA = usersMap;
+      FRANCHISE_USED = !!franchiseMap;
+      FRANCHISE_FILTER_SELECTION = 'all';
+      EXTRA = { theme: 'all', connector: 'all', publisher: 'all', publisherType: 'all', status: 'all' };
+      repopulateFilterOptions();
+      refreshReport();
+    }
+    showLoading('');
+    document.getElementById('uploadScreen').style.display = 'none';
+    document.getElementById('reportScreen').style.display = 'block';
+    setText('pageTitle', 'Agent Builder Report');
+    updateReportMetadata(generatedAt);
+    return { agents: ALL_AGENTS.length, note: platformNote };
+  }
+
+  /* ---------- 3. Payload for "Sync to SharePoint lists" ---------- */
+  var CHECKS = [
+    { key: 'dormant', flag: 'IsDormant', priority: 'High', action: 'Confirm with the owner whether this agent is still needed. Retire it if it has no business purpose.' },
+    { key: 'neverused', flag: 'IsNeverUsed', priority: 'High', action: 'Ask the owner to share, promote or retire the agent, and confirm its business purpose.' },
+    { key: 'generic', flag: 'IsGenericName', priority: 'High', action: 'Rename the agent with a clear, business-specific name and add a meaningful description.' },
+    { key: 'duplicate', flag: 'IsDuplicateName', priority: 'Medium', action: 'Review agents with the same name. Consolidate them or rename them so users can tell them apart.' },
+    { key: 'missingowner', flag: 'IsMissingOwner', priority: 'Medium', action: 'Assign an accountable owner, or retire the agent.' },
+    { key: 'noknowledge', flag: 'HasNoKnowledgeSource', priority: 'Low', action: 'Confirm the agent\'s purpose and add an approved knowledge source if it needs grounded answers.' }
+  ];
+  var EXPLAINABILITY_RULE_VERSION = 'NatWest Rules for Governance checks';
+  var PRIORITY_RANK = { High: 3, Medium: 2, Low: 1 };
+
+  function franchiseMatchStatus(agent) {
+    if (!agent.owner) { return 'No owner'; }
+    return agent.franchise ? 'Matched' : 'Not mapped';
+  }
+  function explainabilityEvidenceFor(agent, checkKey, pool) {
+    if (checkKey === 'dormant') {
+      return 'lastUsed=' + (agent.lastUsed ? agent.lastUsed.toISOString() : 'blank') +
+        '; sameCreationDay=' + (!!agent.sameCreationDay);
+    }
+    if (checkKey === 'neverused') {
+      return 'lastUsed=' + (agent.lastUsed ? agent.lastUsed.toISOString() : 'blank');
+    }
+    if (checkKey === 'generic') {
+      return 'name="' + String(agent.name || '') + '"';
+    }
+    if (checkKey === 'duplicate') {
+      var normalized = powerBINameKey(agent.name);
+      var duplicateCount = pool.filter(function (candidate) { return powerBINameKey(candidate.name) === normalized; }).length;
+      return 'name="' + String(agent.name || '') + '"; normalized="' + normalized + '"; duplicateCount=' + duplicateCount;
+    }
+    if (checkKey === 'missingowner') {
+      return 'ownerUPN=' + (agent.owner || 'blank');
+    }
+    if (checkKey === 'noknowledge') {
+      return 'hasSharePointOneDrive=' + (!!agent.hasSharePointOneDrive) +
+        '; hasGraphConnector=' + (!!agent.hasGraphConnector) +
+        '; hasUploadedFiles=' + (!!agent.hasUploadedFiles);
+    }
+    return '';
+  }
+  function explainabilitySourceSummary() {
+    return 'Agent export: ' + (currentSources.agents || 'not loaded') +
+      '; Active users: ' + (currentSources.users || 'not loaded') +
+      '; Franchise map: ' + (currentSources.franchise || 'not loaded');
+  }
+
+  function buildPayload() {
+    if (!ALL_AGENTS || !ALL_AGENTS.length) { throw new Error('The report has no agents loaded yet.'); }
+    var pool = ALL_AGENTS;
+    var byId = {};
+    var skippedNoId = 0, duplicateIds = 0;
+    pool.forEach(function (a) {
+      var id = String(a.titleId || '').trim();
+      if (!id) { skippedNoId++; return; }
+      var existing = byId[id.toLowerCase()];
+      if (existing) {
+        duplicateIds++;
+        var newer = (a.lastModified && (!existing.lastModified || a.lastModified > existing.lastModified));
+        if (!newer) { return; }
+      }
+      byId[id.toLowerCase()] = a;
+    });
+
+    /* Same rule as the dashboard's duplicate-name check, counted once for speed on large estates. */
+    var nameCounts = {};
+    pool.forEach(function (a) { var k = powerBINameKey(a.name); nameCounts[k] = (nameCounts[k] || 0) + 1; });
+
+    var records = [], actions = [];
+    var counts = { dormant: 0, neverused: 0, generic: 0, duplicate: 0, missingowner: 0, noknowledge: 0 };
+    var needsAction = 0, active = 0, owners = new Set(), franchises = {};
+
+    Object.keys(byId).forEach(function (key) {
+      var a = byId[key];
+      var id = String(a.titleId).trim();
+      var failing = CHECKS.filter(function (c) {
+        if (c.key === 'duplicate') { return (nameCounts[powerBINameKey(a.name)] || 0) > 1; }
+        return matchesDataQualityCondition(a, c.key, pool);
+      });
+      var top = failing.reduce(function (best, c) {
+        return PRIORITY_RANK[c.priority] > (PRIORITY_RANK[best] || 0) ? c.priority : best;
+      }, 'None');
+      var failedCheckKeys = failing.map(function (c) { return c.key; });
+      var failedCheckLabels = failing.map(function (c) { return DATA_QUALITY_CONDITION_LABELS[c.key]; });
+      var ruleEvidence = failing.map(function (c) { return c.key + ': ' + explainabilityEvidenceFor(a, c.key, pool); });
+      var record = {
+        AgentId: id,
+        Agent: a.name,
+        AgentStatus: a.status || '',
+        AgentDescription: a.description || '',
+        CorporateAttestationStatus: a.corporateAttestation.status,
+        CorporateAttestationStandard: a.corporateAttestation.standard,
+        CorporateAttestationBy: a.corporateAttestation.attestedBy,
+        CorporateAttestationVersion: a.corporateAttestation.version,
+        CorporateAttestationDate: /^\d{4}-\d{2}-\d{2}$/.test(a.corporateAttestation.date) &&
+          !isNaN(new Date(a.corporateAttestation.date)) &&
+          new Date(a.corporateAttestation.date).toISOString().slice(0, 10) === a.corporateAttestation.date
+          ? a.corporateAttestation.date + 'T00:00:00Z' : null,
+        CorporateAttestationDetails: 'Sources: ' + a.corporateAttestation.source +
+          '\nDeclared compliance_status: ' + a.corporateAttestation.complianceStatus + '\n' + a.corporateAttestation.detail,
+        Platform: a.platform || '',
+        OwnerUPN: a.owner || '',
+        Publisher: a.publisher || '',
+        PublisherType: a.publisherType || '',
+        DateCreated: iso(a.dateCreated),
+        LastModifiedOn: iso(a.lastModified),
+        LastUsedOn: iso(a.lastUsed),
+        NeverModified: !!a.neverModified,
+        ActiveUsers: a.hasUsageCounts ? a.activeUsers : null,
+        TotalSessions: a.hasSessionCounts ? a.sessions : null,
+        Theme: a.theme || '',
+        KnowledgeSources: getAllConnectorTags(a).join('; '),
+        Connectors: (a.connectors || []).join('; '),
+        HasUploadedFiles: !!a.hasUploadedFiles,
+        Franchise: a.franchise || '',
+        FranchiseHead: a.franchiseHead || '',
+        IssueCount: failing.length,
+        NeedsAction: failing.length > 0,
+        IssuesSummary: failedCheckLabels.join('; '),
+        HighestPriority: failing.length ? top : 'None',
+        ExplainabilityRuleVersion: EXPLAINABILITY_RULE_VERSION,
+        FailedChecks: failedCheckKeys.join('; '),
+        FailedCheckCount: failing.length,
+        FranchiseMatchStatus: franchiseMatchStatus(a),
+        ExplainabilityEvidence: ruleEvidence.length ? ruleEvidence.join('\n') : 'No rules failed.',
+        ExplainabilitySourceSummary: explainabilitySourceSummary(),
+        ActiveUsersSourceFile: currentSources.users || '',
+        FranchiseSourceFile: currentSources.franchise || ''
+      };
+      CHECKS.forEach(function (c) { record[c.flag] = failing.indexOf(c) >= 0; });
+      records.push(record);
+
+      failing.forEach(function (c) {
+        counts[c.key]++;
+        actions.push({
+          ActionKey: id + '::' + c.key,
+          AgentId: id,
+          AgentName: a.name,
+          CheckKey: c.key,
+          Finding: DATA_QUALITY_CONDITION_LABELS[c.key],
+          RecommendedAction: c.action,
+          ExplainabilityRuleVersion: EXPLAINABILITY_RULE_VERSION,
+          ExplainabilityEvidence: explainabilityEvidenceFor(a, c.key, pool),
+          Priority: c.priority,
+          AgentStatus: a.status || '',
+          OwnerUPN: a.owner || '',
+          Franchise: record.Franchise,
+          PublisherType: a.publisherType || '',
+          IsDormant: record.IsDormant,
+          IsNeverUsed: record.IsNeverUsed,
+          IsGenericName: record.IsGenericName,
+          IsDuplicateName: record.IsDuplicateName,
+          IsMissingOwner: record.IsMissingOwner,
+          HasNoKnowledgeSource: record.HasNoKnowledgeSource,
+          IssueCount: record.IssueCount,
+          NeedsAction: record.NeedsAction,
+          HighestPriority: record.HighestPriority
+        });
+      });
+      if (failing.length) { needsAction++; }
+      if (a.lastUsed) { active++; }
+      if (a.owner) { owners.add(a.owner.toLowerCase()); }
+      if (FRANCHISE_USED) {
+        var f = record.Franchise || 'No owner';
+        franchises[f] = franchises[f] || { agents: 0, needsAction: 0 };
+        franchises[f].agents++;
+        if (failing.length) { franchises[f].needsAction++; }
+      }
+    });
+
+    var users = (typeof activeUserSummary === 'function') ? activeUserSummary() : null;
+    var snapshot = {
+      TotalAgents: records.length,
+      ActiveAgents: active,
+      NeverUsed: counts.neverused,
+      Dormant: counts.dormant,
+      GenericNamed: counts.generic,
+      DuplicateNamed: counts.duplicate,
+      MissingOwner: counts.missingowner,
+      NoKnowledgeSource: counts.noknowledge,
+      NeedsAction: needsAction,
+      DistinctOwners: owners.size,
+      FranchisesMapped: Object.keys(franchises).filter(function (k) { return k !== 'No owner'; }).length,
+      ActiveUsersInExport: users ? users.users : null,
+      TotalUserSessions: users ? users.sessions : null,
+      FranchiseBreakdown: FRANCHISE_USED ? JSON.stringify(franchises) : '',
+      AgentExportFile: currentSources.agents,
+      ActiveUsersFile: currentSources.users,
+      FranchiseFile: currentSources.franchise
+    };
+    return { records: records, actions: actions, snapshot: snapshot, skippedNoId: skippedNoId, duplicateIds: duplicateIds, platformNote: platformNote };
+  }
+
+  /* ---------- 4. Messages from the web part ---------- */
+  window.addEventListener('message', function (event) {
+    if (event.source !== window.parent) { return; }
+    var data = event.data || {};
+    if (data.channel !== CHANNEL) { return; }
+    if (data.type === 'load-sharepoint') {
+      try {
+        var result = loadSources(data.sources || [], data.agentBuilderOnly, data.generatedAt);
+        post({ type: 'load-complete', requestId: data.requestId, agents: result.agents, note: result.note });
+      } catch (error) {
+        console.error(error);
+        showLoading('');
+        if (!booted) {
+          document.getElementById('uploadScreen').style.display = 'block';
+          if (typeof showError === 'function') {
+            showError('The SharePoint exports could not be loaded: ' + (error && error.message ? error.message : error) + ' You can upload the files manually below for this session.');
+          }
+        }
+        post({ type: 'load-error', requestId: data.requestId, message: error && error.message ? error.message : String(error) });
+      }
+    } else if (data.type === 'show-loading') {
+      showLoading(data.message || 'Waiting for a saved report. Click Refresh data to load the latest files.');
+      post({ type: 'status-shown', requestId: data.requestId });
+    } else if (data.type === 'report-timestamp') {
+      updateReportMetadata(data.generatedAt);
+      post({ type: 'timestamp-updated', requestId: data.requestId });
+    } else if (data.type === 'publish-request') {
+      try {
+        post({ type: 'publish-data', requestId: data.requestId, payload: buildPayload() });
+      } catch (error) {
+        post({ type: 'publish-error', requestId: data.requestId, message: error && error.message ? error.message : String(error) });
+      }
+    }
+  });
+
+  /* Keep the report area compact until a saved snapshot is loaded or the user refreshes. */
+  (function () {
+    var upload = document.getElementById('uploadScreen');
+    if (upload) { upload.style.display = 'none'; }
+    var box = document.createElement('div');
+    box.id = 'nwSpLoading';
+    box.setAttribute('role', 'status');
+    box.style.cssText = 'position:fixed;top:10px;right:14px;z-index:9999;margin:0;padding:8px 12px;text-align:left;color:#5A287D;font:12px Arial,Helvetica,sans-serif;background:#fff;border:1px solid #E7DEF0;border-radius:20px;box-shadow:0 2px 10px rgba(60,16,83,.12)';
+    box.textContent = 'Waiting for a saved report…';
+    if (upload && upload.parentNode) { upload.parentNode.insertBefore(box, upload); }
+    var newReport = document.getElementById('newReportBtn');
+    if (newReport) { newReport.style.display = 'none'; }
+  })();
+
+  post({ type: 'bridge-ready' });
+})();
+</script>

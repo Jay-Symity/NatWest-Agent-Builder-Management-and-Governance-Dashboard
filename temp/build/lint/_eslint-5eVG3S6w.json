@@ -1,0 +1,22 @@
+{
+  "cacheVersion": "9.37.0_v24.22.3",
+  "fileVersions": [
+    [
+      "../eslint.config.js",
+      "oaOUAoH95De4vJLyUqu56KIFJCU=_XLrqkbNj32wBhtmQi/+RzOXL2RU="
+    ],
+    [
+      "../scripts/dashboard.test.cjs",
+      "linf7ytfDQq4M3GZ/c7bmwtPO1g=_3y0hRlBjqUtq3N8lw1i/ut8Woas="
+    ],
+    [
+      "../scripts/embed-html.js",
+      "TPEdgGNsUr+lWm8yRPTb1ZpslUE=_XLrqkbNj32wBhtmQi/+RzOXL2RU="
+    ],
+    [
+      "../sharepoint/solution/debug/ClientSideAssets/nw-agent-builder-dashboard-web-part_621f29e48f6e620208e5.js",
+      "DYR1NPc1YjnVKMMIvO4opfPNpt0=_XLrqkbNj32wBhtmQi/+RzOXL2RU="
+    ]
+  ],
+  "filesHash": "rct3QaC7A7UkaD0oVHSaag"
+}

@@ -1,0 +1,72 @@
+{
+  "id": "44af1660-1792-4acd-a46e-638747818fe1",
+  "alias": "NwAgentBuilderWebPart",
+  "componentType": "WebPart",
+  "version": "1.1.27",
+  "manifestVersion": 2,
+  "requiresCustomScript": false,
+  "supportedHosts": [
+    "SharePointWebPart",
+    "SharePointFullPage"
+  ],
+  "supportsThemeVariants": false,
+  "preconfiguredEntries": [
+    {
+      "groupId": "5c03119e-3074-46fd-976b-c60198311f70",
+      "group": {
+        "default": "Business and intelligence"
+      },
+      "title": {
+        "default": "NatWest Agent Builder Dashboard"
+      },
+      "description": {
+        "default": "Agent Builder (declarative agent) adoption and governance dashboard, with sync to SharePoint lists."
+      },
+      "officeFabricIconFontName": "BIDashboard",
+      "properties": {
+        "sourceFolder": "Shared Documents/Agent Builder Dashboard",
+        "registerList": "NW Agent Builder Register",
+        "actionsList": "NW Agent Builder Actions",
+        "historyList": "NW Agent Builder Sync History",
+        "readinessList": "NW Agent Release Readiness Checks",
+        "agentBuilderOnly": true,
+        "autoSync": false,
+        "folderLoading": false,
+        "allowedSiteUrl": "",
+        "frameHeight": ""
+      }
+    }
+  ],
+  "loaderConfig": {
+    "internalModuleBaseUrls": [
+      "<!-- PATH TO CDN -->"
+    ],
+    "entryModuleId": "nw-agent-builder-dashboard-web-part",
+    "scriptResources": {
+      "nw-agent-builder-dashboard-web-part": {
+        "type": "path",
+        "path": "nw-agent-builder-dashboard-web-part_841f9f3b32ab34d3d406.js"
+      },
+      "@microsoft/sp-core-library": {
+        "type": "component",
+        "id": "7263c7d0-1d6a-45ec-8d85-d4d1d234171b",
+        "version": "1.24.1"
+      },
+      "@microsoft/sp-http": {
+        "type": "component",
+        "id": "c07208f0-ea3b-4c1a-9965-ac1b825211a6",
+        "version": "1.24.1"
+      },
+      "@microsoft/sp-property-pane": {
+        "type": "component",
+        "id": "f9e737b7-f0df-4597-ba8c-3060f82380db",
+        "version": "1.24.1"
+      },
+      "@microsoft/sp-webpart-base": {
+        "type": "component",
+        "id": "974a7777-0990-4136-8fa6-95d80114c2e0",
+        "version": "1.24.1"
+      }
+    }
+  }
+}

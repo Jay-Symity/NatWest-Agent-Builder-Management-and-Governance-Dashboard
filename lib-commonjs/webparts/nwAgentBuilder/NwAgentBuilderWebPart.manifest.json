@@ -1,0 +1,32 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/spfx/client-side-web-part-manifest.schema.json",
+  "id": "44af1660-1792-4acd-a46e-638747818fe1",
+  "alias": "NwAgentBuilderWebPart",
+  "componentType": "WebPart",
+  "version": "*",
+  "manifestVersion": 2,
+  "requiresCustomScript": false,
+  "supportedHosts": ["SharePointWebPart", "SharePointFullPage"],
+  "supportsThemeVariants": false,
+  "preconfiguredEntries": [
+    {
+      "groupId": "5c03119e-3074-46fd-976b-c60198311f70",
+      "group": { "default": "Business and intelligence" },
+      "title": { "default": "NatWest Agent Builder Dashboard" },
+      "description": { "default": "Agent Builder (declarative agent) adoption and governance dashboard, with sync to SharePoint lists." },
+      "officeFabricIconFontName": "BIDashboard",
+      "properties": {
+        "sourceFolder": "Shared Documents/Agent Builder Dashboard",
+        "registerList": "NW Agent Builder Register",
+        "actionsList": "NW Agent Builder Actions",
+        "historyList": "NW Agent Builder Sync History",
+        "readinessList": "NW Agent Release Readiness Checks",
+        "agentBuilderOnly": true,
+        "autoSync": false,
+        "folderLoading": false,
+        "allowedSiteUrl": "",
+        "frameHeight": ""
+      }
+    }
+  ]
+}
